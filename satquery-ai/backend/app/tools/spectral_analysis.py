@@ -173,8 +173,8 @@ def compute_biophysical_radar_data(
     stats_b = compute_landcover_stats(b_rgb)
 
     # 1. Built-up Index (0-100)
-    builtup_t1 = round(min(100.0, max(0.0, stats_a["built_up_pct"] * 1.5 + 10.0)), 1)
-    builtup_t2 = round(min(100.0, max(0.0, stats_b["built_up_pct"] * 1.5 + 10.0)), 1)
+    builtup_t1 = round(min(100.0, max(0.0, stats_a["built_up_pct"] * 1.5)), 1)
+    builtup_t2 = round(min(100.0, max(0.0, stats_b["built_up_pct"] * 1.5)), 1)
 
     # 2. Vegetation Index / NDVI
     # Check if multispectral NIR band is present
@@ -183,9 +183,9 @@ def compute_biophysical_radar_data(
         if meta_a.get("bands", 3) > 3 or meta_b.get("bands", 3) > 3:
             has_nir = True
 
-    # Visible vegetation proxy (Excess Green Index / Green leaf index normalized to 0-100)
-    veg_t1 = round(min(100.0, max(0.0, stats_a["vegetation_pct"] * 0.95 + 5.0)), 1)
-    veg_t2 = round(min(100.0, max(0.0, stats_b["vegetation_pct"] * 0.95 + 5.0)), 1)
+    # Visible vegetation proxy (Excess Green / GRVI normalized to 0-100)
+    veg_t1 = round(min(100.0, max(0.0, stats_a["vegetation_pct"])), 1)
+    veg_t2 = round(min(100.0, max(0.0, stats_b["vegetation_pct"])), 1)
 
     # 3. SAR Backscatter Index
     # Only computed if SAR modality is present
@@ -204,16 +204,16 @@ def compute_biophysical_radar_data(
         sar_delta_db = None
 
     # 4. Soil Reflectance (0-100)
-    soil_t1 = round(min(100.0, max(0.0, stats_a["bare_soil_pct"] * 1.4 + 15.0)), 1)
-    soil_t2 = round(min(100.0, max(0.0, stats_b["bare_soil_pct"] * 1.4 + 15.0)), 1)
+    soil_t1 = round(min(100.0, max(0.0, stats_a["bare_soil_pct"] * 1.2)), 1)
+    soil_t2 = round(min(100.0, max(0.0, stats_b["bare_soil_pct"] * 1.2)), 1)
 
     # 5. Moisture Index (0-100)
-    moist_t1 = round(min(100.0, max(0.0, stats_a["water_pct"] * 1.2 + 25.0 - stats_a["bare_soil_pct"] * 0.2)), 1)
-    moist_t2 = round(min(100.0, max(0.0, stats_b["water_pct"] * 1.2 + 25.0 - stats_b["bare_soil_pct"] * 0.2)), 1)
+    moist_t1 = round(min(100.0, max(0.0, stats_a["water_pct"] * 1.2 + stats_a["vegetation_pct"] * 0.25)), 1)
+    moist_t2 = round(min(100.0, max(0.0, stats_b["water_pct"] * 1.2 + stats_b["vegetation_pct"] * 0.25)), 1)
 
     # 6. Impervious Area (0-100)
-    imperv_t1 = round(min(100.0, max(0.0, stats_a["built_up_pct"] * 1.3 + stats_a["texture_std"] * 0.4)), 1)
-    imperv_t2 = round(min(100.0, max(0.0, stats_b["built_up_pct"] * 1.3 + stats_b["texture_std"] * 0.4)), 1)
+    imperv_t1 = round(min(100.0, max(0.0, stats_a["built_up_pct"] * 1.3 + (stats_a["texture_std"] * 0.15 if stats_a["built_up_pct"] > 2.0 else 0.0))), 1)
+    imperv_t2 = round(min(100.0, max(0.0, stats_b["built_up_pct"] * 1.3 + (stats_b["texture_std"] * 0.15 if stats_b["built_up_pct"] > 2.0 else 0.0))), 1)
 
     radar_items = [
         {"metric": "Built-up Index", "Before": builtup_t1, "After": builtup_t2, "available": True},
@@ -236,6 +236,7 @@ def compute_biophysical_radar_data(
         "built_up_delta_pct": round(stats_b["built_up_pct"] - stats_a["built_up_pct"], 1),
         "vegetation_delta_pct": round(stats_b["vegetation_pct"] - stats_a["vegetation_pct"], 1),
         "water_delta_pct": round(stats_b["water_pct"] - stats_a["water_pct"], 1),
+        "bare_soil_delta_pct": round(stats_b["bare_soil_pct"] - stats_a["bare_soil_pct"], 1),
         "t1_built_up": round(stats_a["built_up_pct"], 1),
         "t2_built_up": round(stats_b["built_up_pct"], 1),
         "t1_veg": round(stats_a["vegetation_pct"], 1),
@@ -243,6 +244,15 @@ def compute_biophysical_radar_data(
     }
 
     return radar_items, summary_flags
+
+
+def _format_shift_value(t1_val: float, t2_val: float, abs_delta: float) -> str:
+    """Use relative percentage change when baseline is meaningful (>= 2%),
+    otherwise report absolute percentage-point delta to avoid noisy +150% spikes."""
+    if t1_val >= 2.0:
+        rel = ((t2_val - t1_val) / t1_val) * 100.0
+        return f"{'+' if rel >= 0 else ''}{rel:.1f}%"
+    return f"{'+' if abs_delta >= 0 else ''}{abs_delta:.1f}%"
 
 
 def generate_ai_interpretation(
@@ -257,6 +267,7 @@ def generate_ai_interpretation(
     built_delta = summary_flags.get("built_up_delta_pct", 0.0)
     veg_delta = summary_flags.get("vegetation_delta_pct", 0.0)
     water_delta = summary_flags.get("water_delta_pct", 0.0)
+    soil_delta = summary_flags.get("bare_soil_delta_pct", 0.0)
     is_sar = summary_flags.get("is_sar", False)
     sar_db = summary_flags.get("sar_delta_db")
 
@@ -287,6 +298,11 @@ def generate_ai_interpretation(
         trends.append(f"vegetation-related indicators decreased by {veg_delta:.1f}% (consistent with canopy reduction or ground clearance)")
     elif veg_delta > 1.5:
         trends.append(f"vegetation indicators increased by +{veg_delta:.1f}% (consistent with vegetation regrowth or seasonal greening)")
+
+    if soil_delta > 3.0:
+        trends.append(f"exposed/agricultural soil expanded by +{soil_delta:.1f}% (consistent with land clearing, tilling, or deforestation)")
+    elif soil_delta < -3.0:
+        trends.append(f"bare soil coverage decreased by {soil_delta:.1f}%")
 
     if water_delta > 1.5:
         trends.append(f"water/moisture indicators expanded by +{water_delta:.1f}%")
@@ -332,25 +348,15 @@ def analyze_spectral_and_biophysical_change(
     global_radar, summary_flags = compute_biophysical_radar_data(a_rgb, b_rgb, meta_a, meta_b)
 
     # 4. Top 4 Metric Cards values
-    # Built-up expansion display
     t1_b = summary_flags["t1_built_up"]
     t2_b = summary_flags["t2_built_up"]
     b_shift_pct = summary_flags["built_up_delta_pct"]
-    if t1_b > 0:
-        rel_built = ((t2_b - t1_b) / max(0.1, t1_b)) * 100.0
-        built_val = f"{'+' if rel_built >= 0 else ''}{rel_built:.1f}%"
-    else:
-        built_val = f"{'+' if b_shift_pct >= 0 else ''}{b_shift_pct:.1f}%"
+    built_val = _format_shift_value(t1_b, t2_b, b_shift_pct)
 
-    # Vegetation change display
     t1_v = summary_flags["t1_veg"]
     t2_v = summary_flags["t2_veg"]
     v_shift_pct = summary_flags["vegetation_delta_pct"]
-    if t1_v > 0:
-        rel_veg = ((t2_v - t1_v) / max(0.1, t1_v)) * 100.0
-        veg_val = f"{'+' if rel_veg >= 0 else ''}{rel_veg:.1f}%"
-    else:
-        veg_val = f"{'+' if v_shift_pct >= 0 else ''}{v_shift_pct:.1f}%"
+    veg_val = _format_shift_value(t1_v, t2_v, v_shift_pct)
 
     has_nir = summary_flags["has_nir"]
     is_sar = summary_flags["is_sar"]
@@ -417,12 +423,12 @@ def analyze_spectral_and_biophysical_change(
                 reg_t1_b = reg_flags["t1_built_up"]
                 reg_t2_b = reg_flags["t2_built_up"]
                 reg_b_delta = reg_flags["built_up_delta_pct"]
-                rel_b = ((reg_t2_b - reg_t1_b) / max(0.1, reg_t1_b)) * 100.0 if reg_t1_b > 0 else reg_b_delta
+                reg_b_str = _format_shift_value(reg_t1_b, reg_t2_b, reg_b_delta)
 
                 reg_t1_v = reg_flags["t1_veg"]
                 reg_t2_v = reg_flags["t2_veg"]
                 reg_v_delta = reg_flags["vegetation_delta_pct"]
-                rel_v = ((reg_t2_v - reg_t1_v) / max(0.1, reg_t1_v)) * 100.0 if reg_t1_v > 0 else reg_v_delta
+                reg_v_str = _format_shift_value(reg_t1_v, reg_t2_v, reg_v_delta)
 
                 region_metrics_list.append({
                     "region_index": idx + 1,
@@ -433,7 +439,7 @@ def analyze_spectral_and_biophysical_change(
                     "cards": {
                         "built_up": {
                             "title": "BUILT-UP EXPANSION" if reg_b_delta >= 0 else "BUILT-UP CHANGE",
-                            "value": f"{'+' if rel_b >= 0 else ''}{rel_b:.1f}%",
+                            "value": reg_b_str,
                             "label": f"{reg_t1_b:.1f}% → {reg_t2_b:.1f}%",
                             "delta_pct": reg_b_delta,
                             "t1_val": f"{reg_t1_b:.1f}%",
@@ -442,7 +448,7 @@ def analyze_spectral_and_biophysical_change(
                         },
                         "vegetation": {
                             "title": "VEGETATION LOSS" if reg_v_delta < 0 else "VEGETATION CHANGE",
-                            "value": f"{'+' if rel_v >= 0 else ''}{rel_v:.1f}%",
+                            "value": reg_v_str,
                             "label": f"{reg_t1_v:.1f}% → {reg_t2_v:.1f}%",
                             "delta_pct": reg_v_delta,
                             "t1_val": f"{reg_t1_v:.1f}%",

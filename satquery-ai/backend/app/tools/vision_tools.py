@@ -70,36 +70,85 @@ def _classifier_predict(label_name: str, stats: Dict[str, float]) -> Optional[fl
 # Land-cover style statistics (used by VQA, captioning, grounding, fusion)
 # ---------------------------------------------------------------------------
 
-def compute_landcover_stats(rgb: np.ndarray) -> Dict[str, float]:
-    """Approximate land-cover class coverage using color heuristics on an
-    8-bit RGB rendering. This is intentionally simple/explainable rather
-    than a black box, and is documented as a fallback signal."""
+def _classify_landcover_masks(rgb: np.ndarray) -> Tuple[Dict[str, np.ndarray], np.ndarray, np.ndarray]:
+    """Classify pixels into mutually exclusive land-cover masks:
+    vegetation, water, built_up, and bare_soil.
+
+    Uses chlorophyll greenness (GRVI / green excess) before water detection so
+    dark tropical forest or cool-tinted crops are never misclassified as water,
+    and combines low chromatic saturation with spatial edge/luminance cues to
+    separate built-up surfaces from cleared agricultural bare soil.
+    """
     img = rgb.astype(np.float32)
     r, g, b = img[..., 0], img[..., 1], img[..., 2]
-    total = img.shape[0] * img.shape[1]
 
     hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
     h, s, v = hsv[..., 0].astype(np.float32), hsv[..., 1].astype(np.float32), hsv[..., 2].astype(np.float32)
 
-    # Water: low brightness OR clearly blue-dominant with sufficient saturation, hue ~90-140 (cv2 scale 0-179)
-    water_mask = ((h > 85) & (h < 140) & (b > r + 15) & (s > 40) & (v < 200)) | ((v < 60) & (s < 60))
-    # Vegetation: green dominant, hue ~35-85
-    veg_mask = (h > 25) & (h < 90) & (g > r) & (g > b * 0.9)
-    # Built-up / urban: low saturation, mid-high brightness, gray-ish
-    builtup_mask = (s < 40) & (v > 90) & (v < 230) & (~water_mask) & (~veg_mask)
-    # Bare soil: warm hue, moderate saturation
-    soil_mask = (h < 25) & (s > 30) & (~water_mask) & (~veg_mask) & (~builtup_mask)
+    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY).astype(np.float32)
+    gx = cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3)
+    gy = cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3)
+    edge_density = cv2.blur(np.sqrt(gx * gx + gy * gy), (15, 15))
 
-    def pct(mask):
+    # 1. Vegetation: chlorophyll green dominance (handles dark tropical canopy,
+    #    cool-cast croplands, and sunlit green vegetation; excludes deep blue/cyan water)
+    grvi = (g - r) / (g + r + 1.0)
+    deep_blue_water = (
+        ((b > g * 1.15) & (b > r + 10.0) & (v < 60.0))
+        | ((h >= 96) & (b > g + 6.0) & (b > r + 14.0) & (v < 90.0))
+    )
+    veg_mask = (~deep_blue_water) & (
+        ((g > r + 3.0) & (grvi > 0.025) & (g >= b * 0.78))
+        | ((h >= 26) & (h <= 94) & (g > r + 2.0) & (g >= b * 0.80) & (s > 16))
+    )
+
+    # 2. Water: distinctly blue-dominant over both G and R, or very dark
+    #    non-green surfaces (excludes dark forest canopy)
+    water_mask = (~veg_mask) & (
+        ((b > g * 1.15) & (b > r + 10.0) & (v < 70.0))
+        | ((b > g + 14.0) & (b > r + 22.0) & (v < 215.0))
+        | ((h >= 98) & (h <= 140) & (b > r + 20.0) & (b > g + 10.0) & (s > 45) & (v < 200))
+        | ((v < 38) & (s < 45) & (g <= r + 3.0))
+    )
+
+    # 3. Built-up / urban: achromatic gray/concrete with structural edge density
+    #    or bright concrete rooftops
+    builtup_mask = (~veg_mask) & (~water_mask) & (v > 75) & (v < 245) & (
+        ((s < 28) & ((edge_density > 42.0) | (v > 142.0)))
+        | ((s < 38) & (edge_density > 65.0))
+    )
+
+    # 4. Bare soil / cleared agricultural land: warm earth/tan/ochre or
+    #    non-vegetated exposed ground
+    soil_mask = (~veg_mask) & (~water_mask) & (~builtup_mask) & (
+        ((h < 32) & (s > 18)) | ((r >= g - 3.0) & (r > b + 3.0)) | (v <= 142.0)
+    )
+
+    masks = {
+        "water": water_mask,
+        "vegetation": veg_mask,
+        "built_up": builtup_mask,
+        "bare_soil": soil_mask,
+    }
+    return masks, v, gray
+
+
+def compute_landcover_stats(rgb: np.ndarray) -> Dict[str, float]:
+    """Approximate land-cover class coverage using mutually-exclusive color and
+    texture heuristics on an 8-bit RGB rendering."""
+    total = rgb.shape[0] * rgb.shape[1]
+    masks, v, gray = _classify_landcover_masks(rgb)
+
+    def pct(mask: np.ndarray) -> float:
         return float(np.sum(mask)) / total * 100.0
 
     stats = {
-        "water_pct": pct(water_mask),
-        "vegetation_pct": pct(veg_mask),
-        "built_up_pct": pct(builtup_mask),
-        "bare_soil_pct": pct(soil_mask),
+        "water_pct": pct(masks["water"]),
+        "vegetation_pct": pct(masks["vegetation"]),
+        "built_up_pct": pct(masks["built_up"]),
+        "bare_soil_pct": pct(masks["bare_soil"]),
         "brightness_mean": float(np.mean(v)),
-        "texture_std": float(np.std(cv2.Laplacian(cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY), cv2.CV_32F))),
+        "texture_std": float(np.std(cv2.Laplacian(gray, cv2.CV_32F))),
     }
     other = max(0.0, 100.0 - sum([stats["water_pct"], stats["vegetation_pct"],
                                    stats["built_up_pct"], stats["bare_soil_pct"]]))
@@ -108,25 +157,10 @@ def compute_landcover_stats(rgb: np.ndarray) -> Dict[str, float]:
 
 
 def get_mask(rgb: np.ndarray, class_name: str) -> np.ndarray:
-    hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
-    h, s, v = hsv[..., 0].astype(np.float32), hsv[..., 1].astype(np.float32), hsv[..., 2].astype(np.float32)
-    r, g, b = rgb[..., 0].astype(np.float32), rgb[..., 1].astype(np.float32), rgb[..., 2].astype(np.float32)
-
-    if class_name == "water":
-        mask = ((h > 85) & (h < 140) & (b > r + 15) & (s > 40) & (v < 200)) | ((v < 60) & (s < 60))
-    elif class_name == "vegetation":
-        mask = (h > 25) & (h < 90) & (g > r) & (g > b * 0.9)
-    elif class_name == "built_up":
-        water = ((h > 85) & (h < 140) & (b > r + 15) & (s > 40) & (v < 200)) | ((v < 60) & (s < 60))
-        veg = (h > 25) & (h < 90) & (g > r) & (g > b * 0.9)
-        mask = (s < 40) & (v > 90) & (v < 230) & (~water) & (~veg)
-    elif class_name == "bare_soil":
-        water = ((h > 85) & (h < 140) & (b > r + 15) & (s > 40) & (v < 200)) | ((v < 60) & (s < 60))
-        veg = (h > 25) & (h < 90) & (g > r) & (g > b * 0.9)
-        mask = (h < 25) & (s > 30) & (~water) & (~veg)
-    else:
-        mask = np.zeros(rgb.shape[:2], dtype=bool)
-    return mask.astype(np.uint8) * 255
+    masks, _, _ = _classify_landcover_masks(rgb)
+    if class_name in masks:
+        return masks[class_name].astype(np.uint8) * 255
+    return np.zeros(rgb.shape[:2], dtype=np.uint8)
 
 
 QUERY_CLASS_KEYWORDS = {

@@ -298,3 +298,33 @@ def test_summarize_analyses_reflects_real_stored_results():
     assert resp1.analysis_id in result["analyses_included"]
     assert resp2.analysis_id in result["analyses_included"]
     assert "vqa" in result["summary"] or "captioning" in result["summary"]
+
+
+def test_optical_sar_fusion_accuracy_coastal_and_vessels():
+    from app.tools.change_and_fusion import optical_sar_fusion
+    # Construct a synthetic coastal Optical + SAR pair:
+    # 40% dark coastal bay (top), 30% green park (bottom-left), 30% bright urban (bottom-right)
+    h, w = 200, 200
+    opt = np.zeros((h, w, 3), dtype=np.uint8)
+    sar = np.zeros((h, w, 3), dtype=np.uint8)
+    # Bay water (0..80): dark teal-blue optical, pitch black SAR + 1 bright 3x3 ship
+    opt[:80, :] = [10, 22, 35]
+    sar[:80, :] = [2, 2, 2]
+    sar[38:41, 98:101] = [210, 210, 210]  # ship target in open water
+    # Park vegetation (80..200, 0..100): green optical, moderate textured SAR
+    opt[80:, :100] = [65, 115, 55]
+    rng = np.random.RandomState(42)
+    park_sar = rng.randint(90, 150, size=(120, 100), dtype=np.uint8)
+    sar[80:, :100] = np.stack([park_sar] * 3, axis=-1)
+    # Urban buildings (80..200, 100..200): bright neutral concrete + checkerboard SAR double-bounce
+    opt[80:, 100:] = [160, 160, 164]
+    urban_sar = rng.randint(150, 240, size=(120, 100), dtype=np.uint8)
+    sar[80:, 100:] = np.stack([urban_sar] * 3, axis=-1)
+
+    res = optical_sar_fusion(opt, sar, "Are there ships or water bodies?")
+    assert res["water_pct_fused"] > 35.0
+    assert res["vegetation_pct_fused"] > 25.0
+    assert res["builtup_pct_fused"] > 25.0
+    assert res["vessel_count"] >= 1
+    assert "vessel" in res["answer"].lower() or "ship" in res["answer"].lower() or "maritime" in res["answer"].lower()
+

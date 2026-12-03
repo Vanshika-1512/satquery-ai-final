@@ -461,21 +461,20 @@ class Orchestrator:
             sar_idx = 1 - optical_idx
             optical_arr, sar_arr = images[optical_idx]["array"], images[sar_idx]["array"]
             res = optical_sar_fusion(optical_arr, sar_arr, query)
-            answer = (f"Fused optical-SAR analysis identifies water covering ~{res['water_pct_fused']:.1f}% "
-                       f"and built-up areas covering ~{res['builtup_pct_fused']:.1f}% of the scene. "
-                       f"Optical evidence contributed spectral/contextual cues (color, texture) while SAR "
-                       f"evidence contributed structural/backscatter cues (low backscatter for water, "
-                       f"high local structure for built-up).")
+            answer = res["answer"]
             return {
                 "answer": answer,
                 "evidence": [
-                    f"OPTICAL EVIDENCE: spectral water cue = {res['optical_stats']['water_pct']:.1f}%, "
-                    f"built-up spectral cue = {res['optical_stats']['built_up_pct']:.1f}%",
-                    f"SAR EVIDENCE: low-backscatter (water-consistent) regions identified via log-scaled "
-                    f"backscatter thresholding",
-                    f"Cross-modal agreement (optical vs SAR water cue overlap): {res['cross_modal_agreement']*100:.1f}%",
+                    f"OPTICAL EVIDENCE: water = {res['optical_stats']['water_pct']:.1f}%, "
+                    f"built-up = {res['optical_stats']['built_up_pct']:.1f}%, "
+                    f"vegetation = {res['optical_stats']['vegetation_pct']:.1f}%",
+                    f"SAR FUSED OUTPUT: water = {res['water_pct_fused']:.1f}% (specular low backscatter), "
+                    f"built-up = {res['builtup_pct_fused']:.1f}% (double-bounce structure), "
+                    f"vegetation = {res['vegetation_pct_fused']:.1f}%",
+                    f"Maritime SAR targets flagged in open water: {res['vessel_count']}",
+                    f"Cross-modal agreement (optical vs SAR cues): {res['cross_modal_agreement']*100:.1f}%",
                 ],
-                "confidence_signals": {"model_confidence": 0.7, "cross_modal_agreement": res["cross_modal_agreement"],
+                "confidence_signals": {"model_confidence": 0.78, "cross_modal_agreement": res["cross_modal_agreement"],
                                         "input_compatibility": 1.0},
                 "visual_outputs": {
                     "optical": self._save_vis(res["optical_aligned"], analysis_id, "optical"),

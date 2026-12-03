@@ -20,6 +20,8 @@ def get_domain_notes(task: str, signals: Dict[str, float]) -> List[str]:
     if task in ("change_vqa", "change_detection", "change_description"):
         built_up_delta = signals.get("built_up_delta")
         water_delta = signals.get("water_delta")
+        veg_delta = signals.get("vegetation_delta")
+        soil_delta = signals.get("bare_soil_delta")
         change_pct = signals.get("change_pct")
 
         if built_up_delta is not None and built_up_delta > 10:
@@ -28,6 +30,12 @@ def get_domain_notes(task: str, signals: Dict[str, float]) -> List[str]:
                 "observed interval is typically associated with rapid urban expansion, "
                 "which can strain local infrastructure and increase impervious-surface "
                 "runoff in the affected area."
+            )
+        if veg_delta is not None and veg_delta < -10 and soil_delta is not None and soil_delta > 10:
+            notes.append(
+                "Domain context: substantial vegetation reduction paired with rising exposed "
+                "ground coverage is characteristic of deforestation, land clearing, or conversion "
+                "to agricultural croplands rather than dense urban construction."
             )
         if water_delta is not None and water_delta > 8:
             notes.append(

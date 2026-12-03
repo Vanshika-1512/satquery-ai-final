@@ -94,3 +94,21 @@ def test_orchestrator_change_e2e():
     followup = region_followup(resp.analysis_id, x=40, y=40)
     assert followup.in_region is True
     assert followup.region_spectral_data is not None
+
+
+def test_dark_forest_to_cleared_soil_not_water_or_urban():
+    """Dark tropical forest (cool RGB cast) cleared to bare soil must classify
+    as vegetation -> bare_soil, never water or built-up expansion."""
+    # Simulate dark tropical canopy like satellite rainforest RGB ([45, 73, 67])
+    forest = np.full((128, 128, 3), [45, 73, 67], dtype=np.uint8)
+    # Simulate cleared ochre/tan agricultural ground ([123, 118, 87])
+    cleared = np.full((128, 128, 3), [123, 118, 87], dtype=np.uint8)
+
+    res = detect_change(forest, cleared)
+    sa, sb = res["stats_before"], res["stats_after"]
+    assert sa["vegetation_pct"] > 90.0
+    assert sa["water_pct"] < 2.0
+    assert sb["bare_soil_pct"] > 90.0
+    assert sb["built_up_pct"] < 2.0
+    assert res["change_pct"] > 70.0
+
